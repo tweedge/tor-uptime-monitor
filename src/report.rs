@@ -19,12 +19,15 @@ pub enum ReportOutcome {
 
 /// Send a report request and classify the result. A failed report is logged,
 /// not fatal, matching the old behaviour.
-pub fn report(url: &str, code_under: u16, timeout: Duration) -> ReportOutcome {
+pub fn report(url: &str, code_under: u16) -> ReportOutcome {
     let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        // A non-2xx report is still a completed request we want to inspect.
+        // Match the old httpx default (5s), independent of the Tor timeout.
+        .timeout_global(Some(Duration::from_secs(5)))
+        // Do not follow redirects (httpx did not either); any status is
+        // reported back for classification.
+        .max_redirects(0)
         .http_status_as_error(false)
-        .user_agent(format!("tor-uptime-monitor/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("tor-uptime-monitor/", env!("CARGO_PKG_VERSION")))
         // Built with native-tls only; ureq otherwise defaults to rustls.
         .tls_config(
             ureq::tls::TlsConfig::builder()

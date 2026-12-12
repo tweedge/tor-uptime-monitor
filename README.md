@@ -39,8 +39,8 @@ Optional, in rough order of usefulness:
 * `MONITOR_TOR_TIMEOUT` — per-request timeout in seconds (default: `30`).
 * `RESTART_AFTER_X_FAILURES` — consecutive failures before exiting non-zero, so a
   `--restart=always` policy starts a fresh container (default: `10`).
-* `PRINT_TOR_MESSAGES` — `bootstrap_only` (default) shows Tor startup progress;
-  anything else also shows more detail.
+* `PRINT_TOR_MESSAGES` — accepted for compatibility; the monitor always prints Tor
+  bootstrap progress (Arti does not expose a full log stream here).
 * `UPTIME_REPORT_RESPONSE_CODE_UNDER` — report response codes at or above this log
   a warning (default: `300`).
 

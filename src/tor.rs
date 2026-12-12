@@ -2,10 +2,10 @@
 //! through Arti instead of the local network.
 //!
 //! Why not `arti_ureq::Connector::agent()` directly? Its resolver calls
-//! `TorClient::resolve()`, which Arti deliberately rejects for `.onion` hosts
-//! (`OnionAddressResolveRequest`), and the connector re-parses the URI host
-//! anyway. So we pair the upstream connector with a placeholder resolver that
-//! never touches DNS: onion and clearnet both go straight to Arti's `connect`.
+//! `TorClient::resolve()`, which Arti rejects for `.onion` hosts, and the
+//! connector re-parses the URI host anyway. We pair the upstream connector with
+//! a placeholder resolver that never touches DNS; onion and clearnet both go
+//! straight to Arti's `connect`.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -22,10 +22,14 @@ use ureq::Agent;
 /// A shared Arti client handle, used to select which circuits a fetch uses.
 pub type Client = Arc<TorClient<PreferredRuntime>>;
 
-/// Owns a bootstrapped Arti client and the settings needed to make requests.
+/// Generous cap on a response body so a huge page isn't a false failure.
+const BODY_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// Owns a bootstrapped Arti client. Cheap to clone, so a copy can be moved to a
+/// worker thread to bound a fetch by a wall-clock deadline.
+#[derive(Clone)]
 pub struct Tor {
     client: Client,
-    user_agent: String,
     timeout: Duration,
 }
 
@@ -33,21 +37,18 @@ pub struct Tor {
 /// it and connects over Tor by hostname, so no local DNS lookup happens and
 /// `.onion` names work.
 #[derive(Debug)]
-struct TorResolver {
-    port_fallback: u16,
-}
+struct TorResolver;
 
 impl Resolver for TorResolver {
     fn resolve(
         &self,
-        uri: &Uri,
+        _uri: &Uri,
         _config: &ureq::config::Config,
         _timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let port = uri.port_u16().unwrap_or(self.port_fallback);
         let mut addrs: ResolvedSocketAddrs =
-            ArrayVec::from_fn(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
-        let _ = addrs.try_push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+            ArrayVec::from_fn(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+        let _ = addrs.try_push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
         Ok(addrs)
     }
 }
@@ -58,7 +59,6 @@ impl Tor {
         state_dir: &std::path::Path,
         cache_dir: &std::path::Path,
         timeout: Duration,
-        print_bootstrap: bool,
     ) -> Result<Self, String> {
         let runtime = PreferredRuntime::create().map_err(|e| format!("runtime: {e}"))?;
 
@@ -66,7 +66,6 @@ impl Tor {
         // In containers the state dir is owned by the runtime user; skip the
         // strict permission checks Arti applies to user config dirs.
         builder.storage().permissions().dangerously_trust_everyone();
-        // Fail faster on unhealthy circuits, mirroring the old torrc tuning.
         builder
             .circuit_timing()
             .max_dirtiness(Duration::from_secs(600));
@@ -78,36 +77,29 @@ impl Tor {
             .create_unbootstrapped()
             .map_err(|e| format!("client: {e}"))?;
 
-        if print_bootstrap {
-            let mut events = client.bootstrap_events();
-            // Print progress from a background task; ignore spawn failures since
-            // logging is best-effort.
-            let _ = runtime.spawn(async move {
-                use futures::StreamExt;
-                let mut last = String::new();
-                while let Some(status) = events.next().await {
-                    let line = status.to_string();
-                    if status.ready_for_traffic() {
-                        println!("TOR: Bootstrapped 100%: ready");
-                        break;
-                    }
-                    if line != last {
-                        println!("TOR: {line}");
-                        last = line;
-                    }
+        // Print bootstrap progress from a background task; best-effort.
+        let mut events = client.bootstrap_events();
+        let _ = runtime.spawn(async move {
+            use futures::StreamExt;
+            let mut last = String::new();
+            while let Some(status) = events.next().await {
+                if status.ready_for_traffic() {
+                    println!("TOR: Bootstrapped 100%: ready");
+                    break;
                 }
-            });
-        }
+                let line = status.to_string();
+                if line != last {
+                    println!("TOR: {line}");
+                    last = line;
+                }
+            }
+        });
 
         runtime
             .block_on(async { client.bootstrap().await })
             .map_err(|e| format!("bootstrap: {e}"))?;
 
-        Ok(Tor {
-            client,
-            user_agent: format!("tor-uptime-monitor/{}", env!("CARGO_PKG_VERSION")),
-            timeout,
-        })
+        Ok(Tor { client, timeout })
     }
 
     /// Build a ureq agent that sends every request through Tor.
@@ -116,25 +108,22 @@ impl Tor {
             arti_ureq::Connector::with_tor_client(client).chain(NativeTlsConnector::default());
         let config = ureq::config::Config::builder()
             .timeout_global(Some(self.timeout))
-            // The old monitor never followed redirects; treat any status as a
-            // completed fetch so 4xx/5xx still count as "reachable".
+            // Any completed response counts as reachable; never follow redirects.
             .max_redirects(0)
             .http_status_as_error(false)
-            .user_agent(self.user_agent.clone())
-            // We build ureq with native-tls only, so tell it to use it (ureq
-            // otherwise defaults to rustls and panics).
+            .user_agent(concat!("tor-uptime-monitor/", env!("CARGO_PKG_VERSION")))
+            // We build ureq with native-tls only; ureq otherwise defaults to
+            // rustls and panics.
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .provider(ureq::tls::TlsProvider::NativeTls)
                     .build(),
             )
             .build();
-        let resolver = TorResolver { port_fallback: 80 };
-        Agent::with_parts(config, connector, resolver)
+        Agent::with_parts(config, connector, TorResolver)
     }
 
-    /// Fetch `url` over Tor using the base client, returning the response body
-    /// on a completed request.
+    /// Fetch `url` over Tor using the base client, returning the body.
     pub fn fetch(&self, url: &str) -> Result<String, FetchError> {
         self.fetch_with(self.client.clone(), url)
     }
@@ -145,13 +134,15 @@ impl Tor {
         let mut response = agent.get(url).call().map_err(classify_error)?;
         response
             .body_mut()
+            .with_config()
+            .limit(BODY_LIMIT)
             .read_to_string()
             .map_err(|e| FetchError::Failed(format!("reading body: {e}")))
     }
 
-    /// Force the next fetch onto fresh circuits, approximating the old `NEWNYM`
-    /// behaviour. Arti has no NEWNYM; a new isolation token makes new streams
-    /// avoid existing circuits.
+    /// Force the next fetch onto fresh circuits, approximating the old `NEWNYM`.
+    /// Arti has no NEWNYM; a new isolation token makes new streams avoid
+    /// existing circuits.
     pub fn isolated(&self) -> Client {
         self.client.isolated_client()
     }
@@ -167,16 +158,15 @@ pub enum FetchError {
 }
 
 /// Map a ureq error to our categories, calling out timeouts specifically.
+///
+/// Arti surfaces its own network timeouts as `Error::Io` with messages like
+/// "timed out", not as `ureq::Error::Timeout`, so we also match on the text.
 fn classify_error(error: ureq::Error) -> FetchError {
-    match error {
-        ureq::Error::Timeout(_) => FetchError::Timeout,
-        other => {
-            let text = other.to_string();
-            if text.contains("TTL expired") {
-                FetchError::Failed("Tor circuit TTL expired".to_string())
-            } else {
-                FetchError::Failed(text)
-            }
-        }
+    if matches!(error, ureq::Error::Timeout(_))
+        || error.to_string().to_ascii_lowercase().contains("timed out")
+    {
+        FetchError::Timeout
+    } else {
+        FetchError::Failed(error.to_string())
     }
 }

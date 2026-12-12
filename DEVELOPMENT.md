@@ -16,6 +16,20 @@ URI host and connects over Tor anyway, so we pair the upstream connector with a 
 placeholder `Resolver` that never touches DNS. Both onion and clearnet then go straight
 to Arti's `connect`. If upstream fixes onion resolution, this can be deleted.
 
+## Why the fetch runs on a worker thread
+
+Arti's ureq transport blocks inside its own `block_on` while reading and ignores ureq's
+per-read timeout, so a reachable-but-stalled onion would hang the monitor forever (the
+old httpx read timeout bounded this). `main::check` runs the fetch on a thread and gives
+up after `MONITOR_TOR_TIMEOUT`; a thread that is still blocked is left to die with the
+process, and the failure counter bounds how often that happens.
+
+## Known limitation: explicit ports
+
+The upstream `arti_ureq` connector derives the port from the scheme only (80/443) and
+ignores an explicit `:port` in the URL. Onion services are essentially always on 80/443,
+so this is fine for the intended use; a non-default port is not supported.
+
 ## Dependencies and the runtime image
 
 - We keep upstream `arti-ureq` rather than copying its transport, for maintainability.
@@ -50,3 +64,10 @@ also runs fine with ephemeral state (it just re-bootstraps).
   crashed if `MONITOR_TOR_CONTENTS` was set).
 - Replaced `NEWNYM` (unavailable in Arti) with an isolation-token rotation after a
   failure, so the next check uses fresh circuits.
+- Bounded the fetch with a wall-clock deadline so a stalled onion can't hang forever.
+
+## Notes on `PRINT_TOR_MESSAGES`
+
+Arti exposes bootstrap progress as an event stream; that is what we print. There is no
+`tracing` subscriber wired up, so a full Arti log dump isn't available — `PRINT_TOR_MESSAGES`
+is accepted for compatibility but only bootstrap progress is shown.

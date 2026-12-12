@@ -5,7 +5,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread;
-use std::time::Duration;
 
 use tor_uptime_monitor::report::{report, ReportOutcome};
 
@@ -44,19 +43,13 @@ fn serve(responses: usize, status_line: &'static str) -> String {
 #[test]
 fn report_ok_below_threshold() {
     let url = serve(1, "HTTP/1.1 200 OK");
-    assert_eq!(
-        report(&url, 300, Duration::from_secs(5)),
-        ReportOutcome::Ok(200)
-    );
+    assert_eq!(report(&url, 300), ReportOutcome::Ok(200));
 }
 
 #[test]
 fn report_warns_at_or_above_threshold() {
     let url = serve(1, "HTTP/1.1 500 Internal Server Error");
-    assert_eq!(
-        report(&url, 300, Duration::from_secs(5)),
-        ReportOutcome::UnexpectedCode(500)
-    );
+    assert_eq!(report(&url, 300), ReportOutcome::UnexpectedCode(500));
 }
 
 #[test]
@@ -67,7 +60,7 @@ fn report_reports_failure_when_unreachable() {
         l.local_addr().unwrap()
     };
     let url = format!("http://{addr}/");
-    match report(&url, 300, Duration::from_secs(2)) {
+    match report(&url, 300) {
         ReportOutcome::Failed(_) => {}
         other => panic!("expected Failed, got {other:?}"),
     }

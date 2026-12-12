@@ -22,8 +22,6 @@ pub struct Config {
     pub contents: Option<String>,
     /// Per-request timeout while fetching over Tor.
     pub timeout: Duration,
-    /// Whether to print only bootstrap progress or all Tor log lines.
-    pub tor_messages: TorMessages,
     /// Seconds to sleep between checks.
     pub sleep: u64,
     /// Consecutive failures tolerated before exiting non-zero.
@@ -32,15 +30,6 @@ pub struct Config {
     pub report_code_under: u16,
     /// When set, run the short self-test and exit.
     pub test_ci: bool,
-}
-
-/// How much Tor logging to surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TorMessages {
-    /// Only print bootstrap progress (the default).
-    BootstrapOnly,
-    /// Print all Tor messages Arti exposes.
-    All,
 }
 
 /// Why configuration loading failed.
@@ -95,17 +84,12 @@ pub fn from_source(get: impl Fn(&str) -> Option<String>) -> Result<Config, Confi
         "UPTIME_REPORT_RESPONSE_CODE_UNDER",
     )?;
 
-    let tor_messages = match get("PRINT_TOR_MESSAGES").as_deref() {
-        None | Some("bootstrap_only") | Some("") => TorMessages::BootstrapOnly,
-        Some(_) => TorMessages::All,
-    };
-
     Ok(Config {
         monitor_url,
         report_url,
         contents,
-        timeout: Duration::from_secs(timeout),
-        tor_messages,
+        // Cap the timeout so an absurd value can't overflow `Instant + Duration`.
+        timeout: Duration::from_secs(timeout.min(86_400)),
         sleep,
         restart_after_failures,
         report_code_under,
@@ -120,8 +104,8 @@ where
 {
     match raw {
         None => Ok(default),
-        Some(v) if v.is_empty() => Ok(default),
-        Some(v) => v.parse().map_err(|_| {
+        Some(v) if v.trim().is_empty() => Ok(default),
+        Some(v) => v.trim().parse().map_err(|_| {
             ConfigError(format!(
                 "Invalid value for {name}: {v:?} (expected a number)"
             ))
@@ -172,7 +156,6 @@ mod tests {
         assert_eq!(c.sleep, 30);
         assert_eq!(c.restart_after_failures, 10);
         assert_eq!(c.report_code_under, 300);
-        assert_eq!(c.tor_messages, TorMessages::BootstrapOnly);
         assert!(c.contents.is_none());
         assert!(!c.test_ci);
     }
@@ -187,7 +170,6 @@ mod tests {
             ("MONITOR_SLEEP", "10"),
             ("RESTART_AFTER_X_FAILURES", "3"),
             ("UPTIME_REPORT_RESPONSE_CODE_UNDER", "200"),
-            ("PRINT_TOR_MESSAGES", "all"),
         ])
         .unwrap();
         assert_eq!(c.contents.as_deref(), Some("hello"));
@@ -195,7 +177,6 @@ mod tests {
         assert_eq!(c.sleep, 10);
         assert_eq!(c.restart_after_failures, 3);
         assert_eq!(c.report_code_under, 200);
-        assert_eq!(c.tor_messages, TorMessages::All);
     }
 
     #[test]
