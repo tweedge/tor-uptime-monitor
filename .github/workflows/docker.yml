@@ -13,12 +13,20 @@ on:
 permissions:
   contents: read
 
+# Serialize publishing: never let two runs race the :latest tag. Superseded PR
+# runs are cancelled (they can't publish); main runs queue so an in-flight
+# publish finishes rather than being rolled back by a slower older run.
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   IMAGE: tweedge/tor-uptime-monitor
 
 jobs:
-  # One native runner per architecture. Each verifies its own image, so a broken
-  # build on either arch fails before anything is published.
+  # One native runner per architecture. Each builds exactly once, and on main
+  # that same build is pushed by digest and then pulled back for verification,
+  # so the tested/SBOM'd artifact is byte-for-byte what ships.
   build:
     name: build linux/${{ matrix.arch }}
     strategy:
@@ -40,9 +48,32 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Build locally (no emulation: this is the runner's own arch) so we can
-      # run the image and generate an SBOM before deciding to publish.
-      - name: Build distroless image
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # On main: build once and push by digest (untagged). The merge job later
+      # assembles the multi-arch tag, so nothing is published unless every arch
+      # passes.
+      - name: Build and push by digest
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      # On PRs (and manual runs off main) nothing is published: build locally so
+      # the SBOM step has an image to inspect.
+      - name: Build locally (no publish)
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -52,6 +83,14 @@ jobs:
           tags: tor-uptime-monitor:verify
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      # On main, pull the exact digest we pushed and tag it, so verification and
+      # SBOM run against the shipped artifact rather than a second build.
+      - name: Pull pushed digest for verification
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          docker pull "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
+          docker tag "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}" tor-uptime-monitor:verify
 
       # The self-test fetches a real onion site over Tor and reports to the
       # maintainer's real clearnet URL, so only run it where publishing happens
@@ -69,35 +108,14 @@ jobs:
           artifact-name: tor-uptime-monitor-${{ matrix.arch }}.spdx.json
           output-file: tor-uptime-monitor-${{ matrix.arch }}.spdx.json
 
-      - name: Log in to Docker Hub
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # Push this arch by digest (untagged). The merge job below assembles the
-      # multi-arch tag, so nothing is published until every arch has passed.
-      - name: Push by digest
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        id: push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: ${{ matrix.platform }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
-
       - name: Export digest
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
           mkdir -p /tmp/digests
-          touch "/tmp/digests/${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${{ steps.build.outputs.digest }}"
 
       - name: Upload digest
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: digest-${{ matrix.arch }}
@@ -109,9 +127,12 @@ jobs:
   merge:
     name: merge multi-arch tag
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download digests
         uses: actions/download-artifact@v4
         with:
