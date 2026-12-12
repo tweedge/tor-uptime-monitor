@@ -14,7 +14,7 @@
 
 ## Why the fetch runs on a worker thread
 
-Arti's ureq transport blocks inside its own `block_on` while reading and ignores ureq's per-read timeout, so a reachable-but-stalled onion would hang the monitor forever (the old httpx read timeout bounded this). `main::check` runs the fetch on a thread and gives up after `MONITOR_TOR_TIMEOUT`; a thread that is still blocked is left to die with the process, and the failure counter bounds how often that happens.
+Arti's ureq transport blocks inside its own `block_on` while reading and ignores ureq's per-read timeout, so a reachable-but-stalled onion would hang the monitor forever (the old httpx read timeout bounded this). `main::check` runs the fetch on a thread and gives up after `MONITOR_TOR_TIMEOUT`. A blocked thread can't be killed, so the loop keeps the handle and refuses to start another fetch while it is still alive; that bounds lingering threads to one, even if a target stalls intermittently (which resets the failure counter).
 
 ## Known limitation: explicit ports
 

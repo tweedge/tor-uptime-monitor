@@ -111,11 +111,11 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
   STATE_DIR="${STATE_DIR:-/var/lib/tor-uptime-monitor}"
 
   # Reject control characters/newlines in every value: they would corrupt the
-  # EnvironmentFile or inject directives into the unit. STATE_DIR is also
-  # interpolated directly into the unit, so it additionally must not contain
-  # '%' (a systemd specifier) and must be an absolute path. Contents may contain
-  # spaces (legit page text); URLs may not.
-  for v in "$MONITOR_TOR_URL" "$UPTIME_REPORT_URL" "$STATE_DIR"; do
+  # EnvironmentFile or inject directives into the unit. STATE_DIR, BIN_DIR and
+  # MONITOR_SLEEP are interpolated directly into the unit, so they additionally
+  # must not contain '%' (a systemd specifier); STATE_DIR must be absolute.
+  # Contents may contain spaces (legit page text); URLs may not.
+  for v in "$MONITOR_TOR_URL" "$UPTIME_REPORT_URL" "$STATE_DIR" "$BIN_DIR" "$MONITOR_SLEEP"; do
     case "$v" in
       *[[:cntrl:]]*) die "service values must not contain control characters (got: '$v')" ;;
     esac
@@ -127,8 +127,13 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
     /*) ;;
     *) die "STATE_DIR must be an absolute path (got: '$STATE_DIR')" ;;
   esac
-  case "$STATE_DIR" in
-    *' '* | *'%'*) die "STATE_DIR must not contain spaces or '%' (got: '$STATE_DIR')" ;;
+  for v in "$STATE_DIR" "$BIN_DIR"; do
+    case "$v" in
+      *' '* | *'%'*) die "paths must not contain spaces or '%' (got: '$v')" ;;
+    esac
+  done
+  case "$MONITOR_SLEEP" in
+    *[!0-9]* | '') die "MONITOR_SLEEP must be a whole number of seconds (got: '$MONITOR_SLEEP')" ;;
   esac
 
   # A dedicated, unprivileged user owns the Arti state directory.

@@ -47,12 +47,15 @@ fn run(cfg: &Config, tor: Tor) -> ExitCode {
     // circuits get reused (and rotated again on the next failure).
     let mut client: Option<Client> = None;
     let mut iterations: u32 = 0;
+    // Handle to a fetch thread that timed out and may still be blocked. We never
+    // let more than one such thread accumulate; see `check`.
+    let mut stalled: Option<std::thread::JoinHandle<()>> = None;
 
     loop {
         sleep(Duration::from_secs(cfg.sleep));
         iterations += 1;
 
-        let result = check(cfg, &tor, client.clone());
+        let result = check(cfg, &tor, client.clone(), &mut stalled);
         match result {
             CheckResult::Ok => {
                 failures.record_success();
@@ -89,16 +92,27 @@ fn run(cfg: &Config, tor: Tor) -> ExitCode {
 /// Run one check over Tor, reusing the base client unless a rotation is pending.
 ///
 /// Arti's transport blocks on reads and ignores ureq's per-read timeout, so a
-/// reachable-but-stalled onion could hang forever. Run the fetch on a worker
-/// thread and give up after `cfg.timeout`; the blocked thread dies with the
-/// process, and the restart limit bounds how often that can happen.
-fn check(cfg: &Config, tor: &Tor, rotated: Option<Client>) -> CheckResult {
-    let start = Instant::now();
+/// reachable-but-stalled onion could hang forever. We run the fetch on a worker
+/// thread and give up after `cfg.timeout`. The blocked thread can't be killed,
+/// so we keep its handle and refuse to start another fetch while it is still
+/// alive -- otherwise an intermittently stalling target would leak a thread per
+/// success (which resets the failure counter). At most one thread ever lingers.
+fn check(
+    cfg: &Config,
+    tor: &Tor,
+    rotated: Option<Client>,
+    stalled: &mut Option<std::thread::JoinHandle<()>>,
+) -> CheckResult {
+    if stalled.as_ref().is_some_and(|h| !h.is_finished()) {
+        return CheckResult::Fail("Previous fetch is still stalled".to_string());
+    }
+    stalled.take();
 
+    let start = Instant::now();
     let tor = tor.clone();
     let url = cfg.monitor_url.clone();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let _ = tx.send(match rotated {
             Some(client) => tor.fetch_with(client, &url),
             None => tor.fetch(&url),
@@ -115,6 +129,9 @@ fn check(cfg: &Config, tor: &Tor, rotated: Option<Client>) -> CheckResult {
             fail => fail,
         },
         Ok(Err(FetchError::Timeout)) | Err(_) => {
+            // Timed out: remember the still-running thread so the next check
+            // doesn't spawn another while this one is wedged.
+            *stalled = Some(handle);
             CheckResult::Fail(format!("Fetch timed out after {}s", cfg.timeout.as_secs()))
         }
         Ok(Err(FetchError::Failed(msg))) => CheckResult::Fail(format!("Fetch failed: {msg}")),

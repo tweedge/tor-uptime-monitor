@@ -22,7 +22,8 @@ use ureq::Agent;
 /// A shared Arti client handle, used to select which circuits a fetch uses.
 pub type Client = Arc<TorClient<PreferredRuntime>>;
 
-/// Generous cap on a response body so a huge page isn't a false failure.
+/// Bound on a response body read, to cap memory. A body larger than this is a
+/// read error (a "down" result); 32 MiB is far above any real page we check.
 const BODY_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// Owns a bootstrapped Arti client. Cheap to clone, so a copy can be moved to a
@@ -132,10 +133,14 @@ impl Tor {
     pub fn fetch_with(&self, client: Client, url: &str) -> Result<String, FetchError> {
         let agent = self.agent(client);
         let mut response = agent.get(url).call().map_err(classify_error)?;
+        // Read lossily (replace invalid UTF-8) so a page served in a non-UTF-8
+        // charset still lets us match the marker, like httpx did. The limit
+        // bounds memory; a body over it is a read error (a "down" result).
         response
             .body_mut()
             .with_config()
             .limit(BODY_LIMIT)
+            .lossy_utf8(true)
             .read_to_string()
             .map_err(|e| FetchError::Failed(format!("reading body: {e}")))
     }
