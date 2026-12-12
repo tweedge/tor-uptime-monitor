@@ -1,11 +1,37 @@
-FROM osminogin/tor-simple
+# Build stage: compile the static-OpenSSL Rust binary (Debian, full toolchain).
+# static-native-tls vendors and statically links OpenSSL, so the runtime image
+# needs no libssl or CA bundle files; only glibc + libgcc are required, which the
+# distroless cc image provides.
+FROM rust:1-slim-bookworm AS builder
 
-USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential pkg-config perl \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY ./monitor.py /opt/monitor.py
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked
 
-RUN apk add --no-cache python3 py3-httpx py3-stem py3-socksio
+# Arti creates its state/cache directories at startup, but it can only create
+# them under a writable parent. Pre-create /data with the runtime user's
+# ownership so the monitor works with no volume mounted (distroless nonroot is
+# uid/gid 65532 and "/" is read-only).
+RUN mkdir -p /data/state /data/cache
 
-USER tor
+# Runtime stage: distroless cc (ships glibc/libgcc), running as nonroot.
+# No shell, package manager, Tor daemon, or Python: Arti is compiled in.
+FROM gcr.io/distroless/cc-debian12:nonroot
 
-CMD ["python3", "-u", "/opt/monitor.py"]
+COPY --from=builder /src/target/release/tor-uptime-monitor /tor-uptime-monitor
+COPY --from=builder --chown=nonroot:nonroot /data /data
+
+USER nonroot:nonroot
+WORKDIR /home/nonroot
+
+# Arti keeps directory/guard state here; mount a volume at /data to keep it
+# across restarts (optional -- the monitor also runs with ephemeral state).
+ENV STATE_DIR=/data/state
+ENV CACHE_DIR=/data/cache
+
+ENTRYPOINT ["/tor-uptime-monitor"]

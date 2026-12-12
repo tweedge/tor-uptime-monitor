@@ -1,0 +1,87 @@
+name: docker
+
+# Builds the distroless image, verifies it monitors over Tor (TEST_CI self-test),
+# emits a security SBOM, and publishes to Docker Hub on main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    name: build, verify, publish
+    runs-on: ubuntu-latest
+    # A multi-arch push compiles the whole Arti tree (and vendored OpenSSL) for
+    # arm64 under emulation, which is slow; cap it so a stuck build fails fast.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        # Required for the arm64 half of the multi-arch push: there is no arm64
+        # runner here, so the arm64 builder stage runs under binfmt emulation.
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build distroless image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: tor-uptime-monitor:distroless
+          cache-from: type=gha,scope=distroless
+          cache-to: type=gha,mode=max,scope=distroless
+
+      # The self-test fetches a real onion site over Tor and reports to the
+      # maintainer's real clearnet URL, so only run it where publishing happens
+      # (push to main / manual dispatch), not on every PR.
+      - name: Verify behavior (monitors over Tor)
+        if: github.event_name != 'pull_request'
+        run: ./scripts/verify-container.sh tor-uptime-monitor:distroless 5
+
+      # Security-relevant: emit an SBOM for the shipped image.
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: tor-uptime-monitor:distroless
+          format: spdx-json
+          artifact-name: tor-uptime-monitor-distroless.spdx.json
+          output-file: tor-uptime-monitor-distroless.spdx.json
+
+      - name: Log in to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push multi-arch image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: tweedge/tor-uptime-monitor:latest
+          cache-from: type=gha,scope=distroless
+          cache-to: type=gha,mode=max,scope=distroless
+
+      - name: Update Docker Hub description
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: tweedge/tor-uptime-monitor
+          readme-filepath: ./README.md

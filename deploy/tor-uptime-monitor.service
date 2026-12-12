@@ -1,0 +1,32 @@
+[Unit]
+Description=tor-uptime-monitor (checks a Tor site, pings a clearnet monitor)
+Documentation=https://github.com/tweedge/tor-uptime-monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Example unit for a precompiled install. Edit the environment values for your
+# site, or run scripts/install.sh with INSTALL_SERVICE=1 to generate this.
+Environment=MONITOR_TOR_URL=http://youronionaddress.onion/
+Environment=UPTIME_REPORT_URL=https://ping.example.com/your-uuid
+# Optional: require a string in the page so an error page isn't counted as "up".
+#Environment=MONITOR_TOR_CONTENTS=Welcome
+Environment=MONITOR_SLEEP=30
+Environment=STATE_DIR=/var/lib/tor-uptime-monitor/state
+Environment=CACHE_DIR=/var/lib/tor-uptime-monitor/cache
+ExecStart=/usr/local/bin/tor-uptime-monitor
+Restart=always
+RestartSec=10
+
+DynamicUser=yes
+StateDirectory=tor-uptime-monitor
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# AF_UNIX: nss/systemd-resolved for DNS; AF_INET/6: Tor and the report endpoint.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
