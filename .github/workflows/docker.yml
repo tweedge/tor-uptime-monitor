@@ -46,7 +46,7 @@ jobs:
       # (push to main / manual dispatch), not on every PR.
       - name: Verify behavior (monitors over Tor)
         if: github.event_name != 'pull_request'
-        run: ./scripts/verify-container.sh tor-uptime-monitor:distroless 5
+        run: bash ./scripts/verify-container.sh tor-uptime-monitor:distroless 5
 
       # Security-relevant: emit an SBOM for the shipped image.
       - name: Generate SBOM
