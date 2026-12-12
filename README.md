@@ -1,47 +1,104 @@
 # tor-uptime-monitor
 
-[![Build Status](https://github.com/tweedge/tor-uptime-monitor/actions/workflows/publish.yml/badge.svg)](https://github.com/tweedge/tor-uptime-monitor/actions/workflows/publish.yml)
+[![CI](https://github.com/tweedge/tor-uptime-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/tweedge/tor-uptime-monitor/actions/workflows/ci.yml)
 [![DockerHub Link](https://img.shields.io/docker/pulls/tweedge/tor-uptime-monitor)](https://hub.docker.com/r/tweedge/tor-uptime-monitor)
 [![License](https://img.shields.io/github/license/tweedge/tor-uptime-monitor)](https://github.com/tweedge/tor-uptime-monitor)
-[![Written By](https://img.shields.io/badge/written%20by-some%20nerd-red.svg)](https://chris.partridge.tech)
-[![Author Also Writes On](https://img.shields.io/mastodon/follow/108210086817505115?domain=https%3A%2F%2Fcybersecurity.theater)](https://cybersecurity.theater/@tweedge)
 
-A small (28MB compressed!) Docker image based on [osminogin/tor-simple](https://hub.docker.com/r/osminogin/tor-simple/), [httpx](https://www.python-httpx.org/), and socksio, which periodically checks to see if a Tor site is online and pings a (clearnet) uptime monitor if so. It can be configured with as few as 2 environment variables. This was created to be a simple mechanism to increase assurance that my Tor site is up, connecting my Tor site's uptime to monitors that have the ability to remind me via emails/texts/etc.
+Periodically checks that a Tor (`.onion`) site is online and, when it is, pings a
+(clearnet) uptime monitor. It exists so an onion site's uptime can drive the
+emails/texts/reminders you already get from normal uptime services.
 
-*Tor is bundled in this Docker image and controlled via [stem](https://stem.torproject.org/)!* It's completely hands-free and works natively in plain old Docker. Whenever the URL can't be accessed over Tor, instead of failing immediately it'll also request a new identity via sending `NEWNYM` to the Tor control port, which can help move the monitor to a better-functioning circuit.
+Tor is **embedded**: this is a small Rust binary using [Arti](https://arti.torproject.org/)
+(Tor implemented in Rust), so there is no bundled Tor daemon to manage and nothing to
+talk to over a control port. The Docker image is distroless, non-root, and needs no
+shell or package manager at runtime.
 
-### Example Usage
+## Quick start (Docker)
 
 ```
-$ docker run --detach \
+docker run --detach \
     --name tor-uptime-monitor \
     --restart=always \
-    -e MONITOR_TOR_URL=http://tweedge32j4ib2hrj57l676twj2rwedkkkbr57xcz5z73vpkolws6vid.onion/ \
-    -e UPTIME_REPORT_URL=https://ping.ohdear.app/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee \
+    -e MONITOR_TOR_URL=http://youronionaddress.onion/ \
+    -e UPTIME_REPORT_URL=https://ping.example.com/your-uuid \
     tweedge/tor-uptime-monitor
 ```
 
 ### Configuration
 
-Two environment variables **must** be set (and the container will stop if these are missing):
+Two variables **must** be set (the process exits if they're missing):
 
-* `MONITOR_TOR_URL` is the URL that you want to access on Tor, ex. your Onion site
-* `UPTIME_REPORT_URL` is the URL what you want to access whenn (and only when) your Tor site was successfully accessed
+* `MONITOR_TOR_URL` — the URL to check over Tor, e.g. your onion site.
+* `UPTIME_REPORT_URL` — the clearnet URL to hit when the check succeeds.
 
-The following environment variables are available to configure your monitor's behavior:
+Optional, in rough order of usefulness:
 
-* `MONITOR_TOR_CONTENTS` **[HIGHLY RECOMMENDED]** is a string that must be present in the body of the URL you're checking on Tor, to ensure your site is truly up and not returning an error (default: don't check for any text)
-* `MONITOR_TOR_TIMEOUT` configures the request timeout (in seconds) while fetching the URL you're checking via Tor (default: 30)
-* `MONITOR_SLEEP` configures how long (in seconds) to sleep between attempts to access the URL on Tor (default: 30)
+* `MONITOR_TOR_CONTENTS` — a string that must appear in the page, so an error page
+  isn't counted as "up". **Strongly recommended.**
+* `MONITOR_SLEEP` — seconds between checks (default: `30`).
+* `MONITOR_TOR_TIMEOUT` — per-request timeout in seconds (default: `30`).
+* `RESTART_AFTER_X_FAILURES` — consecutive failures before exiting non-zero, so a
+  `--restart=always` policy starts a fresh container (default: `10`).
+* `PRINT_TOR_MESSAGES` — `bootstrap_only` (default) shows Tor startup progress;
+  anything else also shows more detail.
+* `UPTIME_REPORT_RESPONSE_CODE_UNDER` — report response codes at or above this log
+  a warning (default: `300`).
 
-And if you're a real nerd, you can also tweak these probably-OK-to-leave-at-default variables:
+A successful check reports to `UPTIME_REPORT_URL`; a failing check does not, so the
+monitor goes quiet and your uptime service raises the alarm. Any completed HTTP
+response counts as reachable (the body is not inspected unless `MONITOR_TOR_CONTENTS`
+is set), and redirects are not followed — same as before.
 
-* `PRINT_TOR_MESSAGES` configures what messages you want to see from Tor. Currently this has one option: `bootstrap_only` (which is the default) will only print bootstrapping messages so you can see if Tor comes up. Setting this to anything else will print all messages from Tor.
-* `RESTART_AFTER_X_FAILURES` configures how many consecutive failures to tolerate before exiting this script, which if you've set the Docker restart policy to "always," prompts creation of a new container (default: 5)
-* `UPTIME_REPORT_RESPONSE_CODE_UNDER` configures when to show a warning in the logs if a the uptime reporting URL gave an unexpectedly high response code (default: 300 - i.e. any sub-300 response code is OK and won't show a warning)
+### Keeping it updated
 
-### Automatic Updates
+A live self-test (fetch a real onion over Tor) gates publishing to
+`tweedge/tor-uptime-monitor:latest`. [Watchtower](https://hub.docker.com/r/containrrr/watchtower)
+can keep your copy current with your settings intact.
 
-As Tor users may be more sensitive to minor security or privacy updates than the norm, this package is automatically rebuilt monthly, ensuring all dependencies are kept up to date. A short test is performed to ensure the new version is able to access my site over Tor, and if the test passes with no errors, the new image is automatically published to `tweedge/tor-uptime-monitor:latest`.
+## Running without Docker
 
-You can ensure that your copy of this uptime monitor is kept up to date automatically (with all your environment variables/settings intact!) by using [watchtower](https://hub.docker.com/r/containrrr/watchtower).
+Precompiled, self-contained tarballs (amd64/arm64) are attached to each
+[release](https://github.com/tweedge/tor-uptime-monitor/releases); the binary bundles
+Arti and a statically linked TLS stack, so no Rust or Tor install is needed.
+
+```
+# binary only
+curl -fsSL https://raw.githubusercontent.com/tweedge/tor-uptime-monitor/main/scripts/install.sh | sh
+
+# binary + a systemd service (run as root)
+sudo MONITOR_TOR_URL=http://youronionaddress.onion/ \
+     UPTIME_REPORT_URL=https://ping.example.com/your-uuid \
+     MONITOR_TOR_CONTENTS=Welcome \
+     INSTALL_SERVICE=1 \
+     sh -c "$(curl -fsSL https://raw.githubusercontent.com/tweedge/tor-uptime-monitor/main/scripts/install.sh)"
+```
+
+A sample unit lives at [`deploy/tor-uptime-monitor.service`](deploy/tor-uptime-monitor.service).
+
+Running the binary directly needs a writable place for Arti's state. Set
+`STATE_DIR` and `CACHE_DIR` (defaults are `/data/state` and `/data/cache`, which
+only work if `/data` is writable), e.g.:
+
+```
+STATE_DIR=$HOME/.local/state/tor-uptime-monitor/state \
+CACHE_DIR=$HOME/.cache/tor-uptime-monitor \
+MONITOR_TOR_URL=http://youronionaddress.onion/ \
+UPTIME_REPORT_URL=https://ping.example.com/your-uuid \
+tor-uptime-monitor
+```
+
+When using Docker, mount a **named** volume (not a bind mount) at `/data` to keep
+Arti state across restarts while preserving the image's ownership, e.g.
+`-v tor-uptime-monitor-data:/data`.
+
+## Development
+
+```
+cargo test            # config, content-matching, failure counting (no network)
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all
+TEST_CI=ON cargo run  # live self-test: fetch a real onion, report, exit 0/1
+```
+
+Releases are cut by pushing a `vX.Y.Z` tag (suffixed tags like `v1.0.0-rc.1` publish as
+prereleases); see `.github/workflows/release.yml`.

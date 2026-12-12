@@ -1,0 +1,11 @@
+# Keep the Docker build context small; only what the build needs is copied.
+/target
+/dist
+/data
+/.git
+/.github
+/deploy
+/scripts
+/tests
+/README.md
+/DEVELOPMENT.md

@@ -1,0 +1,40 @@
+[package]
+name = "tor-uptime-monitor"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+description = "Checks that a Tor (.onion) site is reachable over Arti and pings a clearnet uptime monitor"
+license = "MIT"
+repository = "https://github.com/tweedge/tor-uptime-monitor"
+
+[[bin]]
+name = "tor-uptime-monitor"
+path = "src/main.rs"
+
+[dependencies]
+# Arti is Tor implemented in Rust; we embed it instead of shelling out to a Tor
+# daemon. We keep upstream arti-ureq (the maintained ureq<->Arti glue) rather
+# than copying its transport. It pulls arti-client's default features in
+# (native-tls + compression); we accept that to stay on the maintained path.
+# static-native-tls + native-tls/vendored statically link OpenSSL, so the
+# runtime image needs no libssl/CA files (see Dockerfile / DEVELOPMENT.md).
+arti-ureq = { version = "0.49", default-features = false, features = ["native-tls", "tokio"] }
+arti-client = { version = "0.49", default-features = false, features = [
+    "native-tls",
+    "tokio",
+    "onion-service-client",
+    "static-native-tls",
+    "static-sqlite",
+] }
+tor-rtcompat = { version = "0.49", default-features = false, features = ["native-tls", "tokio"] }
+ureq = { version = "~3.5", default-features = false, features = ["native-tls"] }
+# Only for StreamExt over Arti's bootstrap event stream.
+futures = "0.3"
+
+[lints.clippy]
+all = "warn"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
