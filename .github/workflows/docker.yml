@@ -1,7 +1,8 @@
 name: docker
 
-# Builds the distroless image, verifies it monitors over Tor (TEST_CI self-test),
-# emits a security SBOM, and publishes to Docker Hub on main.
+# Builds the distroless image on native amd64 and arm64 runners, verifies each
+# monitors over Tor (TEST_CI self-test), emits an SBOM, and -- on main -- pushes
+# both by digest and merges them into one multi-arch tag. No QEMU emulation.
 
 on:
   push:
@@ -12,76 +13,159 @@ on:
 permissions:
   contents: read
 
+# Serialize publishing: never let two runs race the :latest tag. Superseded PR
+# runs are cancelled (they can't publish); main runs queue so an in-flight
+# publish finishes rather than being rolled back by a slower older run.
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: tweedge/tor-uptime-monitor
+
 jobs:
-  docker:
-    name: build, verify, publish
-    runs-on: ubuntu-latest
-    # A multi-arch push compiles the whole Arti tree (and vendored OpenSSL) for
-    # arm64 under emulation, which is slow; cap it so a stuck build fails fast.
-    timeout-minutes: 120
+  # One native runner per architecture. Each builds exactly once, and on main
+  # that same build is pushed by digest and then pulled back for verification,
+  # so the tested/SBOM'd artifact is byte-for-byte what ships.
+  build:
+    name: build linux/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runs-on: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        # Required for the arm64 half of the multi-arch push: there is no arm64
-        # runner here, so the arm64 builder stage runs under binfmt emulation.
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build distroless image
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # On main: build once and push by digest (untagged). The merge job later
+      # assembles the multi-arch tag, so nothing is published unless every arch
+      # passes.
+      - name: Build and push by digest
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      # On PRs (and manual runs off main) nothing is published: build locally so
+      # the SBOM step has an image to inspect.
+      - name: Build locally (no publish)
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
           load: true
-          tags: tor-uptime-monitor:distroless
-          cache-from: type=gha,scope=distroless
-          cache-to: type=gha,mode=max,scope=distroless
+          tags: tor-uptime-monitor:verify
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      # On main, pull the exact digest we pushed and tag it, so verification and
+      # SBOM run against the shipped artifact rather than a second build.
+      - name: Pull pushed digest for verification
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          docker pull "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}"
+          docker tag "${{ env.IMAGE }}@${{ steps.build.outputs.digest }}" tor-uptime-monitor:verify
 
       # The self-test fetches a real onion site over Tor and reports to the
       # maintainer's real clearnet URL, so only run it where publishing happens
       # (push to main / manual dispatch), not on every PR.
       - name: Verify behavior (monitors over Tor)
         if: github.event_name != 'pull_request'
-        run: bash ./scripts/verify-container.sh tor-uptime-monitor:distroless 5
+        run: bash ./scripts/verify-container.sh tor-uptime-monitor:verify 5
 
-      # Security-relevant: emit an SBOM for the shipped image.
+      # Security-relevant: emit an SBOM for the shipped image (per arch).
       - name: Generate SBOM
         uses: anchore/sbom-action@v0
         with:
-          image: tor-uptime-monitor:distroless
+          image: tor-uptime-monitor:verify
           format: spdx-json
-          artifact-name: tor-uptime-monitor-distroless.spdx.json
-          output-file: tor-uptime-monitor-distroless.spdx.json
+          artifact-name: tor-uptime-monitor-${{ matrix.arch }}.spdx.json
+          output-file: tor-uptime-monitor-${{ matrix.arch }}.spdx.json
+
+      - name: Export digest
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${{ steps.build.outputs.digest }}"
+
+      - name: Upload digest
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only runs if both arch builds (and their live verify) succeeded.
+  merge:
+    name: merge multi-arch tag
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to Docker Hub
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Push multi-arch image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: tweedge/tor-uptime-monitor:latest
-          cache-from: type=gha,scope=distroless
-          cache-to: type=gha,mode=max,scope=distroless
+      # Combine the per-arch digests into one multi-arch manifest under :latest.
+      - name: Create multi-arch manifest
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create \
+            -t "${{ env.IMAGE }}:latest" \
+            $(printf "${{ env.IMAGE }}@%s " *)
 
+      - name: Inspect manifest
+        run: docker buildx imagetools inspect "${{ env.IMAGE }}:latest"
+
+      # Keep the Docker Hub README in sync with the repo README.
       - name: Update Docker Hub description
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         uses: peter-evans/dockerhub-description@v5
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: tweedge/tor-uptime-monitor
+          repository: ${{ env.IMAGE }}
           readme-filepath: ./README.md
