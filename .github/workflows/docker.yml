@@ -108,11 +108,14 @@ jobs:
           artifact-name: tor-uptime-monitor-${{ matrix.arch }}.spdx.json
           output-file: tor-uptime-monitor-${{ matrix.arch }}.spdx.json
 
+      # Artifact filenames can't contain ':' (upload-artifact rejects it), so
+      # store the digest without its "sha256:" prefix and re-add it at merge.
       - name: Export digest
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
           mkdir -p /tmp/digests
-          touch "/tmp/digests/${{ steps.build.outputs.digest }}"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -150,12 +153,13 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Combine the per-arch digests into one multi-arch manifest under :latest.
+      # The stored filenames are bare digests; re-add the sha256: prefix.
       - name: Create multi-arch manifest
         working-directory: /tmp/digests
         run: |
           docker buildx imagetools create \
             -t "${{ env.IMAGE }}:latest" \
-            $(printf "${{ env.IMAGE }}@%s " *)
+            $(printf "${{ env.IMAGE }}@sha256:%s " *)
 
       - name: Inspect manifest
         run: docker buildx imagetools inspect "${{ env.IMAGE }}:latest"
