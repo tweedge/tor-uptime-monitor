@@ -20,6 +20,15 @@ Arti's ureq transport blocks inside its own `block_on` while reading and ignores
 
 The upstream `arti_ureq` connector derives the port from the scheme only (80/443) and ignores an explicit `:port` in the URL. Onion services are essentially always on 80/443, so this is fine for the intended use; a non-default port is not supported.
 
+## Memory tuning
+
+Two env vars keep steady-state RAM low without affecting checks (one fetch per `MONITOR_SLEEP` seconds needs no real concurrency):
+
+- `TOKIO_WORKER_THREADS=2` — tokio defaults its worker pool to the host's CPU count. On a 20-core host that is ~20 threads, each with its own glibc malloc arena. The runtime honors this env var at startup.
+- `MALLOC_ARENA_MAX=2` — glibc keeps a per-thread arena and retains freed chunks rather than returning them to the OS, so a 20-thread process held ~78 MB of mostly-empty arenas. This caps the arena count.
+
+Measured on a 20-core host: anon memory was ~93 MB with 21 threads and 5 arenas; with both set it is ~20 MiB and 3 threads, with fetch latency unchanged. These are set in the Dockerfile, the sample systemd unit, and `install.sh`. (Effectively inert on non-glibc platforms, e.g. musl.)
+
 ## Dependencies and the runtime image
 
 - We keep upstream `arti-ureq` rather than copying its transport, for maintainability. It pulls in `arti-client`'s default features (native-tls + compression).
