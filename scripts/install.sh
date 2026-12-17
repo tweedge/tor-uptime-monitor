@@ -138,10 +138,13 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
     *[!0-9]* | '') die "MONITOR_SLEEP must be a whole number of seconds (got: '$MONITOR_SLEEP')" ;;
   esac
   # tokio panics (and glibc misbehaves) on a zero value, so require >= 1 here.
+  # Check the numeric value, not just the literal "0", so leading-zero forms like
+  # "00" (which parse to 0) are rejected too.
   for v in "$TOKIO_WORKER_THREADS" "$MALLOC_ARENA_MAX"; do
     case "$v" in
-      0 | *[!0-9]* | '') die "expected a whole number >= 1 (got: '$v')" ;;
+      *[!0-9]* | '') die "expected a whole number >= 1 (got: '$v')" ;;
     esac
+    [ "$v" -ge 1 ] || die "expected a whole number >= 1 (got: '$v')"
   done
 
   # A dedicated, unprivileged user owns the Arti state directory.
