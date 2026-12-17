@@ -27,7 +27,7 @@ Two env vars keep steady-state RAM low without affecting checks (one fetch per `
 - `TOKIO_WORKER_THREADS=2` — tokio defaults its worker pool to the host's CPU count. On a 20-core host that is ~20 threads, each with its own glibc malloc arena. The runtime honors this env var at startup.
 - `MALLOC_ARENA_MAX=2` — glibc keeps a per-thread arena and retains freed chunks rather than returning them to the OS, so a 20-thread process held ~78 MB of mostly-empty arenas. This caps the arena count.
 
-Measured on a 20-core host: anon memory was ~93 MB with 21 threads and 5 arenas; with both set it is ~20 MiB and 3 threads, with fetch latency unchanged. These are set in the Dockerfile, the sample systemd unit, and `install.sh`. (Effectively inert on non-glibc platforms, e.g. musl.)
+Measured on a 20-core host: anon memory was ~93 MB with 21 threads and 5 arenas; with both set it is ~20 MiB and 3 threads, with fetch latency unchanged. These are set in the Dockerfile, the sample systemd unit, and `install.sh`. `TOKIO_WORKER_THREADS` applies on any platform; `MALLOC_ARENA_MAX` is a glibc knob and is inert elsewhere (e.g. musl).
 
 ## Dependencies and the runtime image
 

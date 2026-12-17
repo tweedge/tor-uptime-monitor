@@ -134,9 +134,13 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
       *' '* | *'%'*) die "paths must not contain spaces or '%' (got: '$v')" ;;
     esac
   done
-  for v in "$MONITOR_SLEEP" "$TOKIO_WORKER_THREADS" "$MALLOC_ARENA_MAX"; do
+  case "$MONITOR_SLEEP" in
+    *[!0-9]* | '') die "MONITOR_SLEEP must be a whole number of seconds (got: '$MONITOR_SLEEP')" ;;
+  esac
+  # tokio panics (and glibc misbehaves) on a zero value, so require >= 1 here.
+  for v in "$TOKIO_WORKER_THREADS" "$MALLOC_ARENA_MAX"; do
     case "$v" in
-      *[!0-9]* | '') die "expected a whole number (got: '$v')" ;;
+      0 | *[!0-9]* | '') die "expected a whole number >= 1 (got: '$v')" ;;
     esac
   done
 
