@@ -109,13 +109,15 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
   [ -n "${UPTIME_REPORT_URL:-}" ] || die "UPTIME_REPORT_URL is required when INSTALL_SERVICE=1"
   MONITOR_SLEEP="${MONITOR_SLEEP:-30}"
   STATE_DIR="${STATE_DIR:-/var/lib/tor-uptime-monitor}"
+  TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-2}"
+  MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 
   # Reject control characters/newlines in every value: they would corrupt the
   # EnvironmentFile or inject directives into the unit. STATE_DIR, BIN_DIR and
   # MONITOR_SLEEP are interpolated directly into the unit, so they additionally
   # must not contain '%' (a systemd specifier); STATE_DIR must be absolute.
   # Contents may contain spaces (legit page text); URLs may not.
-  for v in "$MONITOR_TOR_URL" "$UPTIME_REPORT_URL" "$STATE_DIR" "$BIN_DIR" "$MONITOR_SLEEP"; do
+  for v in "$MONITOR_TOR_URL" "$UPTIME_REPORT_URL" "$STATE_DIR" "$BIN_DIR" "$MONITOR_SLEEP" "$TOKIO_WORKER_THREADS" "$MALLOC_ARENA_MAX"; do
     case "$v" in
       *[[:cntrl:]]*) die "service values must not contain control characters (got: '$v')" ;;
     esac
@@ -135,6 +137,15 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
   case "$MONITOR_SLEEP" in
     *[!0-9]* | '') die "MONITOR_SLEEP must be a whole number of seconds (got: '$MONITOR_SLEEP')" ;;
   esac
+  # tokio panics (and glibc misbehaves) on a zero value, so require >= 1 here.
+  # Check the numeric value, not just the literal "0", so leading-zero forms like
+  # "00" (which parse to 0) are rejected too.
+  for v in "$TOKIO_WORKER_THREADS" "$MALLOC_ARENA_MAX"; do
+    case "$v" in
+      *[!0-9]* | '') die "expected a whole number >= 1 (got: '$v')" ;;
+    esac
+    [ "$v" -ge 1 ] || die "expected a whole number >= 1 (got: '$v')"
+  done
 
   # A dedicated, unprivileged user owns the Arti state directory.
   if ! id tor-uptime-monitor >/dev/null 2>&1; then
@@ -153,6 +164,9 @@ if [ "${INSTALL_SERVICE:-0}" = "1" ]; then
     echo "MONITOR_SLEEP=${MONITOR_SLEEP}"
     echo "STATE_DIR=${STATE_DIR}/state"
     echo "CACHE_DIR=${STATE_DIR}/cache"
+    # Memory tuning (see DEVELOPMENT.md): cap the tokio worker pool and glibc arenas.
+    echo "TOKIO_WORKER_THREADS=${TOKIO_WORKER_THREADS:-2}"
+    echo "MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2}"
   } > "$env_file"
   chmod 600 "$env_file"
   chown tor-uptime-monitor:tor-uptime-monitor "$env_file"

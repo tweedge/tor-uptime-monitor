@@ -34,4 +34,11 @@ WORKDIR /home/nonroot
 ENV STATE_DIR=/data/state
 ENV CACHE_DIR=/data/cache
 
+# Memory tuning (see DEVELOPMENT.md). tokio sizes its worker pool to the host's
+# CPU count and glibc keeps a malloc arena per allocating thread, so on a big
+# host the process holds many MB of mostly-empty arenas. One fetch every
+# MONITOR_SLEEP seconds needs almost no concurrency, so cap the pool and arenas.
+ENV TOKIO_WORKER_THREADS=2
+ENV MALLOC_ARENA_MAX=2
+
 ENTRYPOINT ["/tor-uptime-monitor"]
