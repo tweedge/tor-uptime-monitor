@@ -3,8 +3,9 @@
 [![CI](https://github.com/tweedge/tor-uptime-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/tweedge/tor-uptime-monitor/actions/workflows/ci.yml)
 [![DockerHub Link](https://img.shields.io/docker/pulls/tweedge/tor-uptime-monitor)](https://hub.docker.com/r/tweedge/tor-uptime-monitor)
 [![License](https://img.shields.io/github/license/tweedge/tor-uptime-monitor)](https://github.com/tweedge/tor-uptime-monitor)
-[![Written By](https://img.shields.io/badge/written%20by-some%20nerd-red.svg)](https://chris.partridge.tech)
-[![Author Also Writes On](https://img.shields.io/mastodon/follow/108210086817505115?domain=https%3A%2F%2Fcybersecurity.theater)](https://cybersecurity.theater/@tweedge)
+[![hey i'm tweedge](https://chris.partridge.tech/images/badges/blog.svg)](https://chris.partridge.tech)
+[![i do nerd stuff](https://chris.partridge.tech/images/badges/mastodon.svg)](https://cybersecurity.theater/@tweedge)
+[![come say hi](https://chris.partridge.tech/images/badges/bluesky.svg)](https://bsky.app/profile/tweedge.net)
 
 Periodically checks that a Tor (`.onion`) site is online and, when it is, pings a (clearnet) uptime monitor. It exists so an onion site's uptime can drive the emails/texts/reminders you already get from normal uptime services.
 
